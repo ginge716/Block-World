@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Block World</title>
+<meta name="claude:search" content="A 3D block building game. Walk around a small island, place and break colored blocks, and jump. Bright blocky voxel look with touch and keyboard controls.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);color-scheme:light dark;--panel:#fffc;--ink:#14324a}
+@media(prefers-color-scheme:dark){:root{--panel:#14263acc;--ink:#eef6ff}}
+*{box-sizing:border-box;user-select:none;-webkit-user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#8fd0f4;color:var(--ink);font:600 14px system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+button{font:inherit;color:var(--ink);background:var(--panel);border:3px solid transparent;border-radius:8px;min-width:48px;height:48px;padding:0 10px;touch-action:none}
+button.on{border-color:var(--ink)}
+.bar{position:fixed;left:8px;right:8px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+#top{top:env(safe-area-inset-top,0);padding-top:8px}
+#move{position:fixed;left:12px;bottom:12px;padding-bottom:env(safe-area-inset-bottom,0);display:grid;grid-template-columns:repeat(3,52px);gap:4px}
+#jump{position:fixed;right:12px;bottom:40px;width:72px;height:72px}
+#help{position:fixed;left:0;right:0;top:128px;text-align:center;pointer-events:none;text-shadow:0 1px 2px #0006;color:#fff;padding:0 12px}
+#panel{position:fixed;z-index:5;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,94vw);max-height:80%;overflow:auto;padding:12px;border-radius:12px;background:Canvas;color:CanvasText}
+#panel[hidden]{display:none}
+#panel button,#panel input{color:CanvasText;background:Canvas;border:2px solid #8888;border-radius:8px;height:40px;margin:3px;padding:0 8px;font:inherit}
+#panel button.on{border-color:#1d8cf0;background:#1d8cf033}
+#panel input{user-select:text;-webkit-user-select:text;width:60%}
+</style>
+</head>
+<body>
+<div id="top" class="bar"></div>
+<div id="panel" hidden></div>
+<div id="help">Drag to look. Tap a block to build. WASD to walk, space to jump.</div>
+<div id="move">
+<span></span><button data-k="w" aria-label="Forward">▲</button><span></span>
+<button data-k="a" aria-label="Left">◀</button><button data-k="s" aria-label="Back">▼</button><button data-k="d" aria-label="Right">▶</button>
+</div>
+<button id="jump" data-k=" ">Jump</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const COL={Grass:0x5cbf4a,Dirt:0x9a6a43,Stone:0x9aa0a8,Wood:0xc48a4a,Leaves:0x2f8f46,Brick:0xd1523f,Gold:0xf5c53a,White:0xe8e8e8};
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x8fd0f4);scene.fog=new THREE.Fog(0x8fd0f4,20,48);
+const cam=new THREE.PerspectiveCamera(75,1,.1,100);cam.rotation.order="YXZ";
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));document.body.prepend(R.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x667755,.75));
+const sun=new THREE.DirectionalLight(0xffffff,.5);sun.position.set(5,10,3);scene.add(sun);
+function resize(){R.setSize(innerWidth,document.body.clientHeight,false);cam.aspect=innerWidth/document.body.clientHeight;cam.updateProjectionMatrix()}
+addEventListener("resize",resize);resize();
+
+let world=new Map();
+const key=(x,y,z)=>x+","+y+","+z;
+function fresh(){
+ world=new Map();
+ for(let x=-12;x<12;x++)for(let z=-12;z<12;z++){world.set(key(x,0,z),"White");world.set(key(x,1,z),"White")}
+}
+function whiten(){for(const [k,t] of world){const y=k.split(",")[1];if(y==="0"&&t==="Dirt"||y==="1"&&t==="Grass")world.set(k,"White")}}
+fresh();
+try{const s=JSON.parse(localStorage.getItem("blockworld"));if(s){world=new Map(s);whiten()}}catch(e){}
+
+const grid=new THREE.GridHelper(24,24,0x999999,0xbbbbbb);grid.position.y=2.005;scene.add(grid);
+const geo=new THREE.BoxGeometry(1,1,1),meshes={},M=new THREE.Matrix4();
+function draw(){
+ for(const t in COL){
+  if(meshes[t]){scene.remove(meshes[t]);meshes[t].dispose();meshes[t].material.dispose()}
+  const list=[...world].filter(e=>e[1]===t);
+  const m=meshes[t]=new THREE.InstancedMesh(geo,new THREE.MeshLambertMaterial({color:COL[t]}),Math.max(list.length,1));
+  m.count=list.length;m.frustumCulled=false;
+  list.forEach(([k],i)=>{const [x,y,z]=k.split(",").map(Number);M.setPosition(x+.5,y+.5,z+.5);m.setMatrixAt(i,M)});
+  scene.add(m);
+ }
+}
+draw();
+
+let pick="Brick",breaking=false;
+const top_=document.getElementById("top");
+function btn(label,fn){const b=document.createElement("button");b.textContent=label;b.onclick=()=>fn(b);top_.append(b);return b}
+const picks=[];
+for(const t in COL){const b=btn(t,()=>{pick=t;breaking=false;mark()});b.style.borderBottom="6px solid #"+COL[t].toString(16).padStart(6,"0");picks.push(b)}
+const br=btn("⛏ Break",()=>{breaking=!breaking;mark()});
+btn("New world",b=>{if(b.textContent==="Tap again to reset"){fresh();lv=0;visit=false;goal();draw();save();spawn();b.textContent="New world"}else{b.textContent="Tap again to reset";setTimeout(()=>b.textContent="New world",3000)}});
+function mark(){picks.forEach(b=>b.classList.toggle("on",!breaking&&b.textContent===pick));br.classList.toggle("on",breaking)}
+mark();
+let visit=false,net=null;
+function send(d){if(net)net.emit("abuse",{...d,lv}).catch(()=>{})}
+function save(){if(lv||visit)return;try{localStorage.setItem("blockworld",JSON.stringify([...world]))}catch(e){}}
+
+const p={x:.5,y:2,z:6.5,vy:0,ground:false};
+let yaw=0,pitch=-.3;
+function spawn(){p.x=.5;p.z=6.5;p.vy=0;p.y=2;while(hits(p.x,p.y,p.z))p.y++}
+function hits(x,y,z){
+ for(let a=Math.floor(x-.3);a<=Math.floor(x+.3);a++)
+ for(let b=Math.floor(y);b<=Math.floor(y+1.7);b++)
+ for(let c=Math.floor(z-.3);c<=Math.floor(z+.3);c++)if(world.has(key(a,b,c)))return true;
+ return false;
+}
+spawn();
+
+const ray=new THREE.Raycaster();
+function act(cx,cy,remove){
+ const r=R.domElement.getBoundingClientRect();
+ cam.updateMatrixWorld();
+ ray.setFromCamera({x:(cx-r.left)/r.width*2-1,y:1-(cy-r.top)/r.height*2},cam);
+ const h=ray.intersectObjects(Object.values(meshes))[0];
+ if(!h||h.point.distanceTo(new THREE.Vector3(p.x,p.y+1.6,p.z))>8)return;
+ const q=h.point.clone().addScaledVector(h.face.normal,remove?-.5:.5).floor(),k=key(q.x,q.y,q.z);
+ if(lv&&(!LEVELS[lv-1].blocks||remove))return;
+ if(remove)world.delete(k);
+ else{if(world.has(k))return;if(lv&&!left)return;world.set(k,lv&&pick==="Gold"?"Brick":pick);if(hits(p.x,p.y,p.z)){world.delete(k);return}if(lv){left--;goal()}}
+ draw();save();
+}
+
+let drag=null;
+const cv=R.domElement;
+cv.oncontextmenu=e=>e.preventDefault();
+cv.onpointerdown=e=>{if(drag)return;drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:0,right:e.button===2};cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag||drag.id!==e.pointerId)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;drag.moved+=Math.abs(dx)+Math.abs(dy);yaw+=dx*.005;pitch=Math.max(-1.5,Math.min(1.5,pitch+dy*.005))};
+cv.onpointerup=e=>{if(!drag||drag.id!==e.pointerId)return;if(drag.moved<8)act(e.clientX,e.clientY,breaking||drag.right);drag=null};
+cv.onpointercancel=()=>drag=null;
+
+const down={};
+const arrows={arrowup:"w",arrowdown:"s",arrowleft:"a",arrowright:"d"};
+addEventListener("keydown",e=>{if(e.target.tagName==="INPUT")return;const k=e.key.toLowerCase();down[arrows[k]||k]=true;if(k===" "||arrows[k])e.preventDefault()});
+addEventListener("keyup",e=>{const k=e.key.toLowerCase();down[arrows[k]||k]=false});
+addEventListener("blur",()=>{for(const k in down)down[k]=false});
+for(const b of document.querySelectorAll("[data-k]")){
+ b.onpointerdown=()=>down[b.dataset.k]=true;
+ b.onpointerup=b.onpointercancel=b.onpointerleave=()=>down[b.dataset.k]=false;
+}
+
+const BADGES={owner:"👑 Owner",admin:"🛡️ Admin",check:"✔ Verified"},HATS=["No hat","Crown","Top hat","Cap"],SHIRTS=[0x2f6fe0,0xe0412f,0x8a3fd1,0x222222,0xff77b7];
+let data={me:0,list:[{name:"Me",badges:["owner"],hat:0,shirt:0,cape:false}]},third=true;
+try{const s=JSON.parse(localStorage.getItem("blockworld_players"));if(s&&s.list[s.me])data=s}catch(e){}
+const me=()=>data.list[data.me];
+let avatar=new THREE.Group(),who=null;scene.add(avatar);
+function part(w,h,d,color,x,y,z){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));m.position.set(x,y,z);avatar.add(m)}
+function tag(){
+ const c=document.createElement("canvas");c.width=512;c.height=128;const g=c.getContext("2d"),u=who||me();
+ g.textAlign="center";g.font="bold 44px system-ui";g.lineWidth=8;g.strokeStyle="#000";g.fillStyle="#fff";
+ const w=Math.min(g.measureText(u.name).width,400),check=u.badges.includes("check"),cx=check?232:256;
+ g.strokeText(u.name,cx,110,400);g.fillText(u.name,cx,110,400);
+ if(check){const x=cx+w/2+30;g.fillStyle="#1d8cf0";g.beginPath();g.arc(x,94,22,0,7);g.fill();g.fillStyle="#fff";g.font="bold 32px system-ui";g.fillText("✔",x,106)}
+ g.font="bold 36px system-ui";g.fillStyle="#ffd84a";
+ const t=["owner","admin"].filter(b=>u.badges.includes(b)).map(b=>BADGES[b]).join("  ");g.strokeText(t,256,50);g.fillText(t,256,50);
+ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c)}));s.scale.set(2.4,.6,1);s.position.y=2.5;avatar.add(s);
+}
+function dress(){
+ for(const o of [...avatar.children]){avatar.remove(o);if(o.material.map)o.material.map.dispose();o.material.dispose();if(o.isMesh)o.geometry.dispose()}
+ const u=who||me(),sh=SHIRTS[u.shirt];
+ part(.2,.7,.25,0x333a55,-.13,.35,0);part(.2,.7,.25,0x333a55,.13,.35,0);part(.5,.65,.3,sh,0,1.03,0);
+ part(.14,.6,.2,sh,-.33,1.05,0);part(.14,.6,.2,sh,.33,1.05,0);part(.45,.42,.42,0xf0c097,0,1.57,0);
+ if(u.hat===1){part(.48,.1,.45,0xf5c53a,0,1.83,0);for(const x of [-.19,0,.19])part(.09,.14,.45,0xf5c53a,x,1.93,0)}
+ if(u.hat===2){part(.62,.06,.6,0x111111,0,1.8,0);part(.38,.34,.38,0x111111,0,2,0)}
+ if(u.hat===3){part(.48,.14,.45,0xd1302f,0,1.83,0);part(.4,.05,.2,0xd1302f,0,1.79,-.3)}
+ if(u.cape)part(.48,.9,.05,0xc01f3a,0,.85,.2);
+ for(const i of [0,1,3,4]){const m=avatar.children[i],h=m.geometry.parameters.height;m.geometry.translate(0,-h/2,0);m.position.y+=h/2}
+ tag();
+}
+function walk(g,moving,now){const a=moving?Math.sin(now/100)*.7:0;[[0,a],[1,-a],[3,-a],[4,a]].forEach(([i,r])=>{const m=g.children[i];if(m)m.rotation.x+=(r-m.rotation.x)*.3})}
+const panel=document.getElementById("panel");
+function menu(){
+ panel.textContent="";const u=me();
+ const add=(tagName,text,on,fn)=>{const e=document.createElement(tagName);e.textContent=text;if(on)e.className="on";if(fn)e.onclick=()=>{fn();keep()};panel.append(e);return e};
+ add("div","Players (tap one to play as them)");
+ data.list.forEach((q,i)=>add("button",q.name,i===data.me,()=>data.me=i));
+ add("div","");const inp=add("input","");inp.placeholder="New player name";inp.maxLength=16;
+ add("button","Add",false,()=>{const n=inp.value.trim();if(n)data.me=data.list.push({name:n,badges:[],hat:0,shirt:1,cape:false})-1});
+ add("div","Badges for "+u.name);
+ for(const b in BADGES)add("button",BADGES[b],u.badges.includes(b),()=>u.badges=u.badges.includes(b)?u.badges.filter(x=>x!==b):[...u.badges,b]);
+ add("div","Cosmetics");
+ HATS.forEach((h,i)=>add("button",h,u.hat===i,()=>u.hat=i));
+ add("button","Cape",u.cape,()=>u.cape=!u.cape);
+ add("button","Change shirt",false,()=>u.shirt=(u.shirt+1)%SHIRTS.length);
+ add("div","");add("button","Done",false,()=>panel.hidden=true);
+}
+function keep(){dress();menu();try{localStorage.setItem("blockworld_players",JSON.stringify(data))}catch(e){}}
+btn("🎩 Badges & style",()=>{menu();panel.hidden=!panel.hidden});
+btn("👁 View",()=>third=!third);
+dress();
+const MOVES=[[0,0,2],[1,0,2],[0,0,3],[0,1,2],[2,0,2],[1,1,2],[2,1,2],[0,1,3],[2,0,3],[0,0,4]];
+const LEVELS=Array.from({length:100},(_,i)=>{
+ const n=i+1,name="Level "+n;
+ if(n%10===0){const top=4+Math.floor(n/20);return{name,pads:[],top,blocks:(top-2)*(top-1)/2+6}}
+ let seed=n*7919,x=0,y=1,z=5;const rnd=k=>(seed=(seed*48271)%2147483647)%k,pads=[];
+ for(let j=0;j<4+Math.floor(n/8);j++){
+  const [dx,up,dz]=MOVES[rnd(Math.min(MOVES.length,3+Math.floor(n/12)))];
+  x+=(x>5?-1:x<-5?1:rnd(2)*2-1)*dx;y+=up;z-=dz;pads.push([x,y,z]);
+ }
+ return{name,pads};
+});
+let lv=0,left=0,won=false,best=1;
+try{best=+localStorage.getItem("blockworld_best")||1}catch(e){}
+const help=document.getElementById("help");
+function goal(){const l=LEVELS[lv-1];help.textContent=!l?"Free build. Drag to look, tap to build.":l.name+": stand on the gold block!"+(l.blocks?" Blocks left: "+left:"")}
+function start(n){
+ if(n>best){best=n;try{localStorage.setItem("blockworld_best",n)}catch(e){}}
+ lv=n;won=false;visit=false;panel.hidden=true;breaking=false;mark();
+ if(!n){fresh();try{const s=JSON.parse(localStorage.getItem("blockworld"));if(s){world=new Map(s);whiten()}}catch(e){}}
+ else{
+  const l=LEVELS[n-1];left=l.blocks||0;world=new Map();
+  for(let x=-1;x<2;x++)for(let z=5;z<8;z++)world.set(key(x,1,z),"White");
+  l.pads.forEach(([x,y,z],i)=>world.set(key(x,y,z),i===l.pads.length-1?"Gold":"Stone"));
+  if(l.blocks){for(let x=-4;x<5;x++)for(let z=-2;z<8;z++)world.set(key(x,1,z),"Grass");for(let y=2;y<=l.top;y++)world.set(key(0,y,-1),y===l.top?"Gold":"Stone")}
+ }
+ yaw=0;pitch=-.4;draw();spawn();goal();
+}
+btn("🚩 Levels",()=>{
+ panel.textContent="";
+ ["Free build",...LEVELS.map(l=>l.name),"Close"].forEach((t,i)=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>i>LEVELS.length?panel.hidden=true:start(i);if(i>best&&i<=LEVELS.length){b.disabled=true;b.textContent="\ud83d\udd12 "+i;b.style.opacity=.4}panel.append(b)});
+ panel.hidden=false;
+});
+function check(){
+ if(!lv||won||!p.ground)return;
+ for(const x of [-.3,.3])for(const z of [-.3,.3])if(world.get(key(Math.floor(p.x+x),Math.floor(p.y-.1),Math.floor(p.z+z)))==="Gold")won=true;
+ if(!won)return;
+ const next=lv<LEVELS.length?lv+1:0;
+ help.textContent=next?"You did it! Next level…":"You beat every level!";
+ const done=lv;setTimeout(()=>{if(lv===done&&won)start(next)},1800);
+}
+const P={};
+const isAdmin=()=>me().badges.some(b=>b==="admin"||b==="owner");
+function around(fn){for(let i=0;i<60;i++)fn(Math.floor(p.x+Math.random()*16-8),Math.floor(p.z+Math.random()*16-8))}
+function rain(list){for(const [x,y,z,t] of list){if(![x,y,z].every(Number.isInteger)||!(t in COL)||t==="Gold")continue;const k=key(x,y,z);if(world.has(k))continue;world.set(k,t);if(hits(p.x,p.y,p.z))world.delete(k)}draw()}
+function boom(bx,by,bz){for(const [k,t] of [...world]){const [x,y,z]=k.split(",").map(Number);if(Math.hypot(x+.5-bx,z+.5-bz)<5&&y>=Math.floor(by)-1&&t!=="Gold")world.delete(k)}draw()}
+const POWERS={
+ "Fly":()=>P.fly=!P.fly,
+ "Super speed":()=>P.fast=!P.fast,
+ "Mega jump":()=>P.jump=!P.jump,
+ "Moon gravity":()=>P.moon=!P.moon,
+ "Giant":()=>P.giant=!P.giant,
+ "Disco sky":()=>P.disco=!P.disco,
+ "Block rain":()=>{const t=Object.keys(COL).filter(n=>n!=="Gold"),list=[];around((x,z)=>{let y=14;while(y>0&&!world.has(key(x,y-1,z)))y--;list.push([x,y,z,t[Math.random()*t.length|0]])});rain(list);save();send({t:"rain",list})},
+ "Kaboom":()=>{boom(p.x,p.y,p.z);save();send({t:"boom",x:p.x,y:p.y,z:p.z})},
+ "Skip level":()=>{if(lv)start(lv<LEVELS.length?lv+1:0)}
+};
+btn("⚡ Admin",()=>{
+ panel.textContent="";
+ const open=()=>{
+  panel.textContent=isAdmin()?"Admin powers":"You need the Admin or Owner badge.";
+  const flags={"Fly":"fly","Super speed":"fast","Mega jump":"jump","Moon gravity":"moon","Giant":"giant","Disco sky":"disco"};
+  const add=(t,on,fn)=>{const b=document.createElement("button");b.textContent=t;if(on)b.className="on";b.onclick=fn;panel.append(b)};
+  if(isAdmin())for(const t in POWERS)add(t,P[flags[t]],()=>{POWERS[t]();if(flags[t])open();else panel.hidden=true});
+  add("Close",false,()=>panel.hidden=true);
+ };
+ open();panel.hidden=false;
+});
+goal();
+help.style.cssText="top:auto;bottom:200px";
+const others=new Map(),far={at:0},bans=new Map();
+let banList=[],myId=null;
+try{banList=JSON.parse(localStorage.getItem("blockworld_bans"))||[]}catch(e){}
+const active=b=>!b.until||b.until>Date.now();
+let banFor=60;
+const timeLeft=t=>{if(!t)return"forever";const m=Math.ceil((t-Date.now())/60000);return m<60?m+" min":m<1440?Math.ceil(m/60)+" h":Math.ceil(m/1440)+" days"};
+const isBanned=id=>banList.some(b=>b.id===id&&active(b))||Date.now()-bans.get(id)<3000;
+const wall=document.createElement("div");wall.textContent="You have been banned from this game.";wall.style.cssText="position:fixed;inset:0;z-index:9;display:none;place-items:center;background:#300;color:#fff;font-size:22px;text-align:center;padding:24px";document.body.append(wall);
+function banMenu(){
+ panel.textContent="";panel.hidden=false;
+ const add=(tagName,text,fn)=>{const e=document.createElement(tagName);e.textContent=text;if(fn)e.onclick=fn;panel.append(e)};
+ const set=list=>{banList=list;try{localStorage.setItem("blockworld_bans",JSON.stringify(list))}catch(e){}banMenu()};
+  banList=banList.filter(active);
+ add("div","Ban length: "+timeLeft(banFor&&Date.now()+banFor*60000));
+ for(const [t,m] of [["10 min",10],["1 hour",60],["1 day",1440],["7 days",10080],["Forever",0]])add("button",t,()=>{banFor=m;banMenu()});
+ const inp=document.createElement("input");inp.type="number";inp.min=1;inp.placeholder="Custom minutes";panel.append(inp);
+ add("button","Set",()=>{const m=Math.floor(+inp.value);if(m>0&&m<=525600){banFor=m;banMenu()}});
+ add("div","Ban a player");
+ others.forEach(o=>{if(!banList.some(b=>b.id===o.id))add("button","Ban "+o.name,()=>set([...banList,{id:o.id,name:o.name,until:banFor?Date.now()+banFor*60000:0}]))});
+ add("div","Banned (tap to unban)");
+ banList.forEach(b=>add("button",b.name+(b.until?" ("+timeLeft(b.until)+" left)":" (forever)"),()=>set(banList.filter(x=>x!==b))));
+ add("div","");add("button","Close",()=>panel.hidden=true);
+}
+function drop(id){const o=others.get(id);if(o){scene.remove(o.g);others.delete(id)}}
+function show(peer){
+ const d=peer.presence;if(peer.sameTab||!d||typeof d.name!=="string"||![d.x,d.y,d.z,d.yaw].every(Number.isFinite))return;
+ let o=others.get(peer.peer);
+ if(!o){o={g:new THREE.Group(),look:""};scene.add(o.g);others.set(peer.peer,o)}
+ const u={name:d.name.slice(0,16),badges:Array.isArray(d.badges)?d.badges.filter(b=>b in BADGES):[],hat:d.hat|0,shirt:Math.abs(d.shirt|0)%SHIRTS.length,cape:!!d.cape},look=JSON.stringify(u);
+ if(look!==o.look){o.look=look;const mine=avatar;avatar=o.g;who=u;dress();avatar=mine;who=null}
+ if(Math.hypot(d.x-o.g.position.x,d.z-o.g.position.z)>.02)o.moved=Date.now();
+ o.g.position.set(d.x,d.y,d.z);o.g.rotation.y=d.yaw;o.g.scale.setScalar(d.giant?3:1);o.id=peer.by||peer.peer;o.name=u.name;o.lv=d.lv|0;
+}
+(async()=>{
+ const room=await window.claude?.use("room");if(!room)return;
+ net=room;
+ room.on("abuse",m=>{
+  const d=m.data;if(m.isMe||!d)return;
+  if(d.t==="bans"&&Array.isArray(d.ids)){d.ids.slice(0,50).forEach(e=>{if(!Array.isArray(e))return;bans.set(e[0],Date.now());if(e[0]===myId)wall.textContent=Number.isFinite(e[1])&&e[1]?"You are banned for "+timeLeft(e[1])+".":"You have been banned from this game."});return}
+  if(d.lv!==lv)return;
+  if(d.t==="sky"){far.disco=!!d.disco;far.moon=!!d.moon;far.at=Date.now();return}
+  visit=true;
+  if(d.t==="rain"&&Array.isArray(d.list))rain(d.list.slice(0,60).filter(Array.isArray));
+  if(d.t==="boom"&&[d.x,d.y,d.z].every(Number.isFinite))boom(d.x,d.y,d.z);
+  help.textContent="⚡ Admin abuse!";setTimeout(goal,2000);
+ });
+ setInterval(()=>{if(isAdmin())send({t:"sky",disco:!!P.disco,moon:!!P.moon})},1000);
+ const user=await window.claude.use("user");
+ if(user&&await user.canEdit()){btn("\ud83d\udeab Ban",banMenu);setInterval(()=>send({t:"bans",ids:banList.filter(active).map(b=>[b.id,b.until||0])}),1000)}
+ setInterval(()=>{const q=room.peers().find(x=>x.sameTab);myId=q&&(q.by||q.peer);wall.style.display=Date.now()-bans.get(myId)<3000?"grid":"none"},500);
+ room.onPeers(c=>{c.left.forEach(q=>drop(q.peer));c.peers.forEach(show)});
+ setInterval(()=>{const u=me();room.presence({name:u.name,badges:u.badges,hat:u.hat,shirt:u.shirt,cape:u.cape,x:p.x,y:p.y,z:p.z,yaw,giant:!!P.giant,lv}).catch(()=>{})},100);
+})();
+let last=performance.now();
+function loop(now){
+ const dt=Math.min((now-last)/1000,.05);last=now;
+ if(!isAdmin())for(const k in P)P[k]=false;
+ avatar.scale.setScalar(P.giant?3:1);
+ const live=Date.now()-far.at<3000;
+ if(P.disco||live&&far.disco)scene.background.setHSL(now/1500%1,.7,.6);else scene.background.setHex(0x8fd0f4);
+ scene.fog.color.copy(scene.background);
+ const f=(down.w?1:0)-(down.s?1:0),s=(down.d?1:0)-(down.a?1:0),v=(P.fast?12:5)*dt;
+ const dx=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*v,dz=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*v;
+ if(!hits(p.x+dx,p.y,p.z))p.x+=dx;
+ if(!hits(p.x,p.y,p.z+dz))p.z+=dz;
+ if(down[" "]&&p.ground)p.vy=P.jump?15:8;
+ p.vy-=(P.moon||live&&far.moon?7:22)*dt;
+ if(P.fly)p.vy=down[" "]?6:0;
+ const ny=p.y+p.vy*dt;
+ if(hits(p.x,ny,p.z)){p.ground=p.vy<0;if(p.ground)p.y=Math.floor(ny)+1;p.vy=0}else{p.y=ny;p.ground=false}
+ if(p.y<(lv?-6:-15)){if(lv)start(lv);else spawn()}
+ check();
+ cam.position.set(p.x,p.y+1.6,p.z);cam.rotation.set(pitch,yaw,0);
+ avatar.visible=third;avatar.position.set(p.x,p.y,p.z);avatar.rotation.y=yaw;
+ if(third){cam.translateZ(P.giant?10:4);cam.translateY(P.giant?3:.8)}
+ walk(avatar,(f||s)&&p.ground,now);
+ others.forEach(o=>{o.g.visible=o.lv===lv&&!isBanned(o.id);walk(o.g,Date.now()-o.moved<250,now)});
+ grid.visible=!lv;
+ R.render(scene,cam);requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
